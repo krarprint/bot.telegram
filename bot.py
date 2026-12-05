@@ -1,314 +1,162 @@
-#!/usr/bin/env python3
-"""
-بوت تيليجرام متطور - إصدار نهائي
-"""
-
 import os
 import json
-import logging
-from datetime import datetime
-from typing import Dict, Optional
+import threading
+from http.server import HTTPServer, BaseHTTPRequestHandler
+import telebot
+from telebot import types
 
-# المكتبات الخاصة بـ python-telegram-bot
-from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, ReplyKeyboardRemove
-from telegram.ext import (
-    Application,
-    CommandHandler,
-    MessageHandler,
-    filters,
-    CallbackContext,
-    CallbackQueryHandler,
-    ConversationHandler
-)
+BOT_TOKEN = "8184511868:AAGHPUipLIfq7qGDHaul-p9-ZcOHIL7iV5M"
+ADMIN_ID = 5858582355
+DB_FILE = "krar_products.json"
 
-# ========== إعدادات البوت ==========
-# 🔴 غير هذه القيم حسب بياناتك!
-BOT_TOKEN = "8184511868:AAGK4PiBW1F17XVkMA2a5LbpdG6JhSYgLkE"  # توكن البوت
-ADMIN_ID = 5858582355  # أيدي الأدمن
+if not os.path.exists(DB_FILE):
+    with open(DB_FILE, "w", encoding="utf-8") as f:
+        json.dump([], f, ensure_ascii=False)
 
-# حالات المحادثة
-WAITING_FOR_REPLY, WAITING_FOR_BROADCAST = range(2)
-
-# إعدادات التسجيل
-logging.basicConfig(
-    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
-    level=logging.INFO
-)
-logger = logging.getLogger(__name__)
-
-# أسماء الملفات
-DATA_FILE = "bot_users.json"
-
-# ========== دوال إدارة البيانات ==========
-def load_data() -> dict:
-    """تحميل البيانات من ملف"""
+def load_products():
     try:
-        if os.path.exists(DATA_FILE):
-            with open(DATA_FILE, 'r', encoding='utf-8') as f:
-                return json.load(f)
-    except Exception as e:
-        logger.error(f"خطأ في تحميل البيانات: {e}")
-    return {"users": {}, "user_ids": [], "user_count": 0, "messages": []}
+        with open(DB_FILE, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except:
+        return []
 
-def save_data(data: dict) -> bool:
-    """حفظ البيانات إلى ملف"""
-    try:
-        with open(DATA_FILE, 'w', encoding='utf-8') as f:
-            json.dump(data, f, ensure_ascii=False, indent=2)
-        return True
-    except Exception as e:
-        logger.error(f"خطأ في حفظ البيانات: {e}")
-        return False
+def save_products(data):
+    with open(DB_FILE, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
 
-def add_user(user_id: int, username: str, first_name: str, is_admin: bool = False) -> bool:
-    """إضافة مستخدم جديد"""
-    data = load_data()
-    user_id_str = str(user_id)
-    
-    if user_id_str not in data["users"]:
-        data["users"][user_id_str] = {
-            "username": username or "",
-            "first_name": first_name or "",
-            "join_date": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-            "last_active": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-            "message_count": 0,
-            "is_admin": is_admin
-        }
-        
-        if user_id_str not in data["user_ids"]:
-            data["user_ids"].append(user_id_str)
-        
-        data["user_count"] = len(data["users"])
-        save_data(data)
-        return True
-    
-    # تحديث بيانات المستخدم الموجود
-    data["users"][user_id_str]["last_active"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    save_data(data)
-    return False
+bot = telebot.TeleBot(BOT_TOKEN)
+user_drafts = {}
 
-def update_user_message(user_id: int, message: str):
-    """تحديث رسائل المستخدم"""
-    data = load_data()
-    user_id_str = str(user_id)
-    
-    if user_id_str in data["users"]:
-        data["users"][user_id_str]["message_count"] += 1
-        data["users"][user_id_str]["last_active"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        
-        # حفظ الرسالة في السجل
-        message_data = {
-            "user_id": user_id_str,
-            "message": message,
-            "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-            "replied": False
-        }
-        
-        if "messages" not in data:
-            data["messages"] = []
-        
-        data["messages"].append(message_data)
-        
-        # حفظ فقط آخر 100 رسالة
-        if len(data["messages"]) > 100:
-            data["messages"] = data["messages"][-100:]
-        
-        save_data(data)
+def main_keyboard():
+    markup = types.InlineKeyboardMarkup(row_width=1)
+    markup.add(
+        types.InlineKeyboardButton("➕ إضافة منتج (صورة + اسم + وصف + سعر)", callback_data="add_product"),
+        types.InlineKeyboardButton("📦 عرض / حذف المنتجات", callback_data="manage_products"),
+        types.InlineKeyboardButton("🗑️ حذف جميع المنتجات", callback_data="clear_all")
+    )
+    return markup
 
-def get_user_count() -> int:
-    """عدد المستخدمين"""
-    data = load_data()
-    return data.get("user_count", 0)
+@bot.message_handler(commands=['start'])
+def send_welcome(message):
+    if message.from_user.id != ADMIN_ID:
+        return
+    user_drafts.pop(ADMIN_ID, None)
+    bot.send_message(
+        message.chat.id,
+        "✨ **لوحة تحكم متجر KRAR STORE** ✨\nاختر الإجراء المطلوب:",
+        parse_mode="Markdown",
+        reply_markup=main_keyboard()
+    )
 
-def get_all_users() -> list:
-    """جميع المستخدمين"""
-    data = load_data()
-    return data.get("user_ids", [])
+@bot.callback_query_handler(func=lambda call: True)
+def handle_callbacks(call):
+    if call.from_user.id != ADMIN_ID:
+        return
+    bot.answer_callback_query(call.id)
+    chat_id = call.message.chat.id
 
-def get_user_info(user_id: str) -> dict:
-    """معلومات مستخدم"""
-    data = load_data()
-    return data.get("users", {}).get(str(user_id), {})
+    if call.data == "add_product":
+        user_drafts[ADMIN_ID] = {"step": "photo"}
+        markup = types.InlineKeyboardMarkup()
+        markup.add(types.InlineKeyboardButton("⏭️ تخطي الصورة", callback_data="skip_photo"))
+        markup.add(types.InlineKeyboardButton("❌ إلغاء", callback_data="cancel_action"))
+        bot.send_message(chat_id, "📸 **1/4:** أرسل الآن **صورة المنتج**:", parse_mode="Markdown", reply_markup=markup)
 
-# ========== دوال الأدمن ==========
-def is_admin(user_id: int) -> bool:
-    """التحقق إذا كان المستخدم أدمن"""
-    return user_id == ADMIN_ID
+    elif call.data == "skip_photo":
+        if ADMIN_ID in user_drafts:
+            user_drafts[ADMIN_ID]["image"] = ""
+            user_drafts[ADMIN_ID]["step"] = "name"
+            bot.send_message(chat_id, "✏️ **2/4:** أرسل الآن **اسم المنتج**:", parse_mode="Markdown")
 
-def get_admin_stats() -> dict:
-    """إحصائيات للأدمن"""
-    data = load_data()
-    users = data.get("users", {})
-    
-    # مستخدمين اليوم
-    today = datetime.now().strftime("%Y-%m-%d")
-    today_users = sum(1 for user in users.values() if user.get("join_date", "").startswith(today))
-    
-    # مجموع الرسائل
-    total_messages = sum(user.get("message_count", 0) for user in users.values())
-    
-    # الرسائل اليوم
-    today_messages = 0
-    for msg in data.get("messages", []):
-        if msg.get("timestamp", "").startswith(today):
-            today_messages += 1
-    
-    return {
-        "total_users": len(users),
-        "today_users": today_users,
-        "total_messages": total_messages,
-        "today_messages": today_messages
-    }
+    elif call.data == "cancel_action":
+        user_drafts.pop(ADMIN_ID, None)
+        bot.send_message(chat_id, "✅ تم الإلغاء.", reply_markup=main_keyboard())
 
-# ========== دوال إنشاء الكيبورد ==========
-def create_admin_main_keyboard() -> InlineKeyboardMarkup:
-    """لوحة الأدمن الرئيسية"""
-    keyboard = [
-        [InlineKeyboardButton("📊 إحصائيات البوت", callback_data="stats_main")],
-        [InlineKeyboardButton("👥 قائمة المستخدمين", callback_data="users_main")],
-        [InlineKeyboardButton("📣 إرسال إشعار للكل", callback_data="broadcast_main")],
-        [InlineKeyboardButton("📨 آخر الرسائل", callback_data="messages_main")],
-        [InlineKeyboardButton("🔄 تحديث البيانات", callback_data="refresh_main")]
-    ]
-    return InlineKeyboardMarkup(keyboard)
+    elif call.data == "manage_products":
+        products = load_products()
+        if not products:
+            bot.send_message(chat_id, "📭 لا توجد منتجات حالياً.", reply_markup=main_keyboard())
+            return
+        markup = types.InlineKeyboardMarkup(row_width=1)
+        for idx, p in enumerate(products):
+            markup.add(types.InlineKeyboardButton(f"❌ حذف: {p['name']} ({p['price']})", callback_data=f"del_{idx}"))
+        markup.add(types.InlineKeyboardButton("🔙 رجوع", callback_data="cancel_action"))
+        bot.send_message(chat_id, "اختر المنتج لحذفه:", reply_markup=markup)
 
-def create_user_main_keyboard(user_id: int) -> InlineKeyboardMarkup:
-    """لوحة المستخدم الرئيسية"""
-    if is_admin(user_id):
-        return create_admin_main_keyboard()
-    
-    keyboard = [
-        [InlineKeyboardButton("ℹ️ معلومات عن البوت", callback_data="about_info")],
-        [InlineKeyboardButton("📞 كيفية التواصل", callback_data="contact_info")],
-        [InlineKeyboardButton("🔔 اشعارات البوت", callback_data="notifications_info")]
-    ]
-    return InlineKeyboardMarkup(keyboard)
+    elif call.data.startswith("del_"):
+        idx = int(call.data.replace("del_", ""))
+        products = load_products()
+        if 0 <= idx < len(products):
+            removed = products.pop(idx)
+            save_products(products)
+            bot.send_message(chat_id, f"🗑️ تم حذف **{removed['name']}**.", parse_mode="Markdown", reply_markup=main_keyboard())
 
-def create_back_keyboard(target: str = "main") -> InlineKeyboardMarkup:
-    """زر الرجوع"""
-    keyboard = [[InlineKeyboardButton("🔙 رجوع", callback_data=f"back_{target}")]]
-    return InlineKeyboardMarkup(keyboard)
+    elif call.data == "clear_all":
+        save_products([])
+        bot.send_message(chat_id, "🧹 تم تفريغ جميع المنتجات.", reply_markup=main_keyboard())
 
-def create_reply_keyboard(user_id: str) -> InlineKeyboardMarkup:
-    """زر الرد على مستخدم"""
-    keyboard = [[InlineKeyboardButton("↩️ الرد على الرسالة", callback_data=f"reply_{user_id}")]]
-    return InlineKeyboardMarkup(keyboard)
+@bot.message_handler(content_types=['photo'])
+def handle_photo(message):
+    if message.from_user.id != ADMIN_ID:
+        return
+    draft = user_drafts.get(ADMIN_ID)
+    if draft and draft.get("step") == "photo":
+        file_info = bot.get_file(message.photo[-1].file_id)
+        draft["image"] = f"https://api.telegram.org/file/bot{BOT_TOKEN}/{file_info.file_path}"
+        draft["step"] = "name"
+        bot.send_message(message.chat.id, "✅ تم حفظ الصورة!\n\n✏️ **2/4:** أرسل الآن **اسم المنتج**:", parse_mode="Markdown")
 
-def create_stats_keyboard() -> InlineKeyboardMarkup:
-    """لوحة الإحصائيات"""
-    keyboard = [
-        [InlineKeyboardButton("📈 إحصائيات عامة", callback_data="stats_general")],
-        [InlineKeyboardButton("📅 إحصائيات اليوم", callback_data="stats_today")],
-        [InlineKeyboardButton("👤 أفضل المستخدمين", callback_data="stats_top")],
-        [InlineKeyboardButton("🔙 رجوع", callback_data="back_main")]
-    ]
-    return InlineKeyboardMarkup(keyboard)
+@bot.message_handler(func=lambda m: True)
+def handle_text(message):
+    if message.from_user.id != ADMIN_ID:
+        return
+    draft = user_drafts.get(ADMIN_ID)
+    if not draft:
+        bot.send_message(message.chat.id, "اضغط على أحد الخيارات أدناه:", reply_markup=main_keyboard())
+        return
 
-def create_users_list_keyboard(page: int = 0) -> tuple:
-    """لوحة قائمة المستخدمين مع ترقيم الصفحات"""
-    users = get_all_users()
-    data = load_data()
-    
-    # ترتيب المستخدمين حسب تاريخ الانضمام
-    sorted_users = sorted(users, key=lambda x: data["users"].get(x, {}).get("join_date", ""), reverse=True)
-    
-    # تقسيم إلى صفحات (10 مستخدمين لكل صفحة)
-    items_per_page = 10
-    total_pages = (len(sorted_users) + items_per_page - 1) // items_per_page
-    
-    if page >= total_pages:
-        page = total_pages - 1
-    if page < 0:
-        page = 0
-    
-    start_idx = page * items_per_page
-    end_idx = start_idx + items_per_page
-    page_users = sorted_users[start_idx:end_idx]
-    
-    # إنشاء لوحة المفاتيح
-    keyboard = []
-    
-    for user_id in page_users:
-        user_info = data["users"].get(user_id, {})
-        name = user_info.get("first_name", "مستخدم")
-        
-        # تقصير الاسم إذا كان طويلاً
-        if len(name) > 15:
-            name = name[:15] + "..."
-        
-        button_text = f"👤 {name}"
-        if user_info.get("message_count", 0) > 0:
-            button_text += f" ({user_info['message_count']})"
-        
-        keyboard.append([InlineKeyboardButton(
-            button_text,
-            callback_data=f"viewuser_{user_id}"
-        )])
-    
-    # أزرار التنقل بين الصفحات
-    nav_buttons = []
-    if page > 0:
-        nav_buttons.append(InlineKeyboardButton("◀️ السابق", callback_data=f"users_page_{page-1}"))
-    
-    nav_buttons.append(InlineKeyboardButton(f"📄 {page+1}/{total_pages}", callback_data="none"))
-    
-    if page < total_pages - 1:
-        nav_buttons.append(InlineKeyboardButton("▶️ التالي", callback_data=f"users_page_{page+1}"))
-    
-    if nav_buttons:
-        keyboard.append(nav_buttons)
-    
-    keyboard.append([InlineKeyboardButton("🔙 رجوع", callback_data="back_main")])
-    
-    # نص الصفحة
-    page_text = f"📋 قائمة المستخدمين (الصفحة {page+1} من {total_pages})\n"
-    page_text += f"👥 الإجمالي: {len(sorted_users)} مستخدم\n\n"
-    
-    return page_text, InlineKeyboardMarkup(keyboard)
+    step = draft.get("step")
+    if step == "name":
+        draft["name"] = message.text.strip()
+        draft["step"] = "price"
+        bot.send_message(message.chat.id, "💰 **3/4:** أرسل الآن **سعر المنتج**:", parse_mode="Markdown")
+    elif step == "price":
+        draft["price"] = message.text.strip()
+        draft["step"] = "description"
+        bot.send_message(message.chat.id, "📝 **4/4:** أرسل الآن **وصف المنتج**:", parse_mode="Markdown")
+    elif step == "description":
+        products = load_products()
+        products.insert(0, {
+            "id": str(message.message_id),
+            "name": draft["name"],
+            "price": draft["price"],
+            "description": message.text.strip(),
+            "image": draft.get("image", "")
+        })
+        save_products(products)
+        user_drafts.pop(ADMIN_ID, None)
+        bot.send_message(message.chat.id, "🎉 **تم حفظ المنتج بنجاح!**", parse_mode="Markdown", reply_markup=main_keyboard())
 
-# ========== أوامر البوت ==========
-async def start(update: Update, context: CallbackContext):
-    """أمر /start"""
-    user = update.effective_user
-    
-    # تحقق إذا كان أدمن
-    user_is_admin = is_admin(user.id)
-    
-    # إضافة المستخدم
-    is_new = add_user(user.id, user.username, user.first_name, user_is_admin)
-    
-    # رسالة ترحيبية مختلفة
-    if user_is_admin:
-        welcome = f"""
-🎖️ *مرحباً أيها الأدمن {user.first_name}!*
+# منفذ استجابة بسيط لإبقاء الاستضافة السحابية نشطة 24/7
+class KeepAliveHandler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header('Content-type', 'application/json; charset=utf-8')
+        self.send_header('Access-Control-Allow-Origin', '*')
+        self.end_headers()
+        self.wfile.write(json.dumps(load_products(), ensure_ascii=False).encode('utf-8'))
+    def log_message(self, format, *args):
+        pass
 
-🤖 *لوحة التحكم جاهزة لك*
-🔸 اضغط على الأزرار أدناه للتحكم الكامل
-🔸 يمكنك الرد على جميع الرسائل مباشرة
+def run_keep_alive():
+    port = int(os.environ.get("PORT", 8080))
+    HTTPServer(('0.0.0.0', port), KeepAliveHandler).serve_forever()
 
-🆔 رقمك: `{user.id}`
-🔐 صلاحيات: مدير البوت
-        """
-        reply_markup = create_admin_main_keyboard()
-    else:
-        welcome = f"""
-🎊 *أهلاً وسهلاً {user.first_name}!*
+threading.Thread(target=run_keep_alive, daemon=True).start()
 
-🤖 *مرحباً بك في بوت التواصل*
-🔸 يمكنك إرسال رسائلك مباشرة
-🔸 سنرد عليك بأسرع وقت
-
-📌 *ملاحظة:* هذا بوت تواصل مباشر مع الإدارة
-🆔 رقمك: `{user.id}`
-        """
-        reply_markup = create_user_main_keyboard(user.id)
-    
-    await update.message.reply_text(welcome, parse_mode='Markdown', reply_markup=reply_markup)
-    
-    # إشعار للأدمن إذا كان مستخدم جديد وليس أدمن
-    if is_new and not user_is_admin:
-        try:
-            admin_msg = f"""
+print("🚀 البوت يعمل الآن 24/7...")
+bot.infinity_polling(timeout=15, long_polling_timeout=10)
+ = f"""
 👤 *مستخدم جديد دخل البوت*
 
 🆔 الرقم: `{user.id}`
